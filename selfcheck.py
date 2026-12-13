@@ -276,32 +276,50 @@ check("the 90-day promise is stated on the page, not just implied",
       str(dashboard.PROMISE_DAYS) in page and "promise" in page)
 
 print("\n6. Council update reconciliation")
-FMS_HTML = """
-<html><body><div class="banner banner--investigating"><p>Investigating</p></div>
-<h1>Large pothole</h1>
-<ul class="item-list">
-<li><p>Posted by North Northamptonshire Council at 15:06, Sunday 5 April 2026</p>
-<div>Officers will now investigate the concerns and this may take up to 5 working
-days.</div><p>State changed to: Investigating</p></li>
-<li><p>Posted anonymously at 17:48, Sunday 31 May 2026</p>
-<div>Road surface still atrocious.</div><p>Still open, via questionnaire</p></li>
-<li><p>Posted by North Northamptonshire Council at 16:21, Tuesday 7 July 2026</p>
-<div>Works have been scheduled to be completed by 5th October.</div>
-<p>Investigation: Completed (Defect Found)</p></li>
-</ul></body></html>"""
+def _li(who, when, text, extra=""):
+    return ('<li class="item-list__item item-list__item--updates">'
+            '<div class="item-list__update-wrap"><div class="item-list__update-text">'
+            f'<div class="moderate-display">\n<p>\n{text}</p>\n</div>\n{extra}\n'
+            f'<p class="meta-2">\n\n    Posted {who} at {when}\n\n</p></div></div></li>')
+
+
+_NNC = "by <strong>North Northamptonshire Council</strong>"
+FMS_HTML = (
+    '<html><body><div class="banner banner--progress"><p>Investigating</p></div>'
+    '<h1>Large pothole</h1><ul class="item-list item-list--updates">'
+    + _li(_NNC, "15:06, Sunday 5 April 2026",
+          "Officers will now investigate the concerns.",
+          '<p class="meta-2">State changed to: Investigating</p>')
+    + _li("anonymously", "17:48, Sunday 31 May 2026", "Road surface still atrocious.",
+          '<p class="meta-2">Still open, via questionnaire</p>')
+    + _li(_NNC, "9:21, Tuesday  7 July 2026",
+          "Investigation: Completed (Defect Found)")
+    # Other people's reports near by - never updates on this one.
+    + '</ul><ul class="item-list item-list--reports"><li class="item-list__item">'
+    '<h3>Signpost finger missing</h3><p>20:34, Saturday 12 December 2026</p>'
+    '<p>High Street, Raunds</p></li></ul></body></html>')
 parsed = track.parse_report_page(FMS_HTML)
-check("state read from the page banner", parsed["state"] == "investigating",
+check("state read from the banner's wording", parsed["state"] == "investigating",
       f"got {parsed['state']!r}")
-check("all three updates captured", len(parsed["updates"]) == 3,
+check("only this report's updates are read, not nearby reports",
+      len(parsed["updates"]) == 3
+      and not any("Signpost" in u["body"] for u in parsed["updates"]),
       f"got {len(parsed['updates'])}")
 check("state-change lines recognised inside updates",
       parsed["updates"][0]["state"] == "investigating"
+      and parsed["updates"][1]["state"] == "open"
       and parsed["updates"][2]["state"] == "investigated")
+check("update times stored in a sortable form",
+      [u["when"] for u in parsed["updates"]] == [
+          "2026-04-05T15:06:00", "2026-05-31T17:48:00", "2026-07-07T09:21:00"],
+      str([u["when"] for u in parsed["updates"]]))
 check("council poster names kept",
-      "North Northamptonshire Council" in parsed["updates"][0]["poster"])
+      parsed["updates"][0]["poster"] == "North Northamptonshire Council")
 fixed = track.parse_report_page(
-    FMS_HTML.replace("banner--investigating", "banner--fixed"))
+    FMS_HTML.replace("banner--progress", "banner--fixed"))
 check("a fixed banner reads as fixed", fixed["state"] == "fixed")
+check("a page with no update list records nothing",
+      track.parse_report_page("<p>20:34, Saturday 12 December 2026</p>")["updates"] == [])
 
 check("FLY reference found in email text",
       track.refs_in("Thank you. Your reference number is: FLY800000001.")

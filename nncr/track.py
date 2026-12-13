@@ -66,44 +66,61 @@ def _strip_tags(html: str) -> str:
 
 # ------------------------------------------------------------- highways pages
 
+_UPDATE_ITEM = re.compile(
+    r'''(?is)<li\b[^>]*\bclass=["'][^"']*\bitem-list__item--updates\b[^"']*["'][^>]*>'''
+    r"(.*?)</li>")
+_BANNER = re.compile(
+    r'''(?is)<div\b[^>]*\bclass=["'][^"']*\bbanner--([a-z-]+)[^"']*["'][^>]*>(.*?)</div>''')
+_POSTED = re.compile(r"^Posted (?:by (.+?)|anonymously) at (\d{1,2}:\d{2})"
+                     r"(?: (today)|, \w+ +(\d{1,2} +\w+ +\d{4}))?")
+
+
+def _when(clock: str, today: str, day: str) -> str:
+    """The page's "15:49, Sunday 26 July 2026" as 2026-07-26T15:49:00, so it
+    sorts and ages like the email updates. Left as shown if it won't parse."""
+    try:
+        if today:
+            date = time.strftime("%Y-%m-%d")
+        else:
+            date = time.strftime("%Y-%m-%d",
+                                 time.strptime(" ".join(day.split()), "%d %B %Y"))
+        return f"{date}T{clock.zfill(5)}:00"
+    except (TypeError, ValueError, AttributeError):
+        return clock
+
+
 def parse_report_page(html: str) -> dict:
     """The state and updates on a FixMyStreet report page.
 
-    Markup first (the banner class names the state), then wording - the NNC
-    cobrand can restyle the page, but the phrases survive.
+    Only the report's own update list is read. The page also lists other
+    people's nearby reports, with times and dates of their own, and those must
+    never be recorded as the council talking about this case.
     """
     out = {"state": "", "updates": []}
-    m = re.search(r"banner--([a-z-]+)", html or "")
-    if m and m.group(1) in FMS_STATES:
-        out["state"] = FMS_STATES[m.group(1)]
+    m = _BANNER.search(html or "")
+    if m:
+        # Several states share one banner class ("progress"), so fall back to
+        # the banner's wording.
+        words = " ".join(_strip_tags(m.group(2)).lower().split())
+        out["state"] = FMS_STATES.get(m.group(1)) or next(
+            (p for p in STATE_PHRASES if p in words), "")
 
-    text = _strip_tags(html or "")
-
-    if not out["state"]:
-        m = re.search(r"(?im)^\s*(?:this report is currently|state:)\s*[:\-]?\s*"
-                      r"([a-z ()\-]+)$", text)
-        if m:
-            low = m.group(1).strip().lower()
-            for phrase in STATE_PHRASES:
-                if phrase in low:
-                    out["state"] = phrase
-                    break
-
-    # Updates: "Posted [by whoever] at HH:MM, Day D Month YYYY" (or a bare
-    # "HH:MM, date" line, or "HH:MM today") heads each entry.
-    lines = text.split("\n")
-    entry, when, poster = [], "", ""
-    head = re.compile(r"^\s*(?:Posted by (.{1,80}?) at |Posted anonymously at )?"
-                      r"(\d{1,2}:\d{2}(?:, [^,\n]{3,40}?\d{4}| today)?)\s*$")
-
-    def flush():
-        if not when and not entry:
-            return
-        body = " ".join(x.strip() for x in entry if x.strip())
+    for item in _UPDATE_ITEM.findall(html or ""):
+        poster = when = ""
+        body = []
+        for line in _strip_tags(item).split("\n"):
+            line = " ".join(line.split())
+            posted = _POSTED.match(line)
+            if posted:
+                poster = (posted.group(1) or "").strip()
+                when = _when(*posted.group(2, 3, 4))
+            elif line:
+                body.append(line)
+        body = " ".join(body)
         state = ""
-        m2 = re.search(r"(?i)state changed to:\s*([a-z ()\-]+?)(?:\.|$)", body)
+        m2 = re.search(r"(?i)state changed to:\s*(%s)" % "|".join(STATE_PHRASES), body)
         if m2:
-            state = m2.group(1).strip().lower()
+            state = m2.group(1).lower()
         elif re.search(r"(?i)investigation:\s*completed", body):
             state = "investigated"
         elif re.search(r"(?i)still open", body):
@@ -111,20 +128,6 @@ def parse_report_page(html: str) -> dict:
         if body or state:
             out["updates"].append({"when": when, "poster": poster,
                                    "body": body[:600], "state": state})
-
-    started = False
-    for ln in lines:
-        h = head.match(ln)
-        if h:
-            if started:
-                flush()
-            started, entry = True, []
-            poster = (h.group(1) or "").strip()
-            when = h.group(2).strip()
-        elif started:
-            entry.append(ln)
-    if started:
-        flush()
 
     # The last state change on the page wins when the banner said nothing.
     if not out["state"]:
